@@ -1,3 +1,11 @@
+import { useViewerId } from "./useViewerId";
+import { getCurrentUserId } from "@/lib/identity";
+import { isStandaloneWeb } from "@/lib/installableApp";
+import {
+  notificationScope,
+  trackConversationPresence,
+  isConversationViewed,
+} from "@/lib/windowPresence";
 import { useLoadedConversations } from "@/hooks/useSidebarData";
 // Surfaces "a session needs your attention" as OS notifications and a
 // dock/taskbar badge. Rides the existing conversations poll (no new backend
@@ -121,6 +129,11 @@ function isWindowFocused(): boolean {
  */
 export function useIdleNotifications(activeConversationId?: string): void {
   const navigate = useNavigate();
+  const viewerId = useViewerId();
+  useEffect(() => {
+    if (!isStandaloneWeb() || !activeConversationId) return;
+    return trackConversationPresence(notificationScope(viewerId), activeConversationId);
+  }, [activeConversationId, viewerId]);
   const { data } = useLoadedConversations();
   const prevStatus = useRef<Map<string, ConversationStatus>>(new Map());
   const prevElicitations = useRef<Map<string, number>>(new Map());
@@ -426,18 +439,27 @@ function notify(
   navigate: ReturnType<typeof useNavigate>,
 ): void {
   const path = `/c/${conversation.id}`;
-  showNotification({
-    title: conversationDisplayLabel(conversation),
-    body,
-    // Tag by id so a later update for the same session replaces its
-    // toast instead of stacking duplicates.
-    tag: `omnigent:session:${conversation.id}`,
-    // Browser path: run navigation directly on click. Desktop shell path:
-    // `navigatePath` is forwarded over IPC and routed on click instead, since
-    // this closure can't cross the process boundary.
-    onClick: () => navigate(path),
-    navigatePath: path,
-  });
+  const scope = notificationScope(getCurrentUserId());
+  const show = () =>
+    showNotification({
+      title: conversationDisplayLabel(conversation),
+      body,
+      // Tag by id so a later update for the same session replaces its
+      // toast instead of stacking duplicates.
+      tag: isStandaloneWeb()
+        ? `${scope}:session:${conversation.id}`
+        : `omnigent:session:${conversation.id}`,
+      // Browser path: run navigation directly on click. Desktop shell path:
+      // `navigatePath` is forwarded over IPC and routed on click instead, since
+      // this closure can't cross the process boundary.
+      onClick: () => navigate(path),
+      navigatePath: path,
+    });
+  if (isStandaloneWeb() && navigator.locks) {
+    void isConversationViewed(scope, conversation.id).then((viewed) => {
+      if (!viewed) show();
+    });
+  } else show();
 }
 
 /**

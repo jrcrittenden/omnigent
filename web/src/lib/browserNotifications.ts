@@ -5,9 +5,7 @@
 // Notification constructor, and so the one place that calls `new
 // Notification` / `requestPermission` is small and feature-detected.
 //
-// We deliberately use the page-scoped Notification API rather than
-// ServiceWorkerRegistration.showNotification(): the service worker we register
-// is installability/update-only and intercepts nothing.
+// Notifications are page-scoped; installation does not register a service worker.
 
 // When running inside the Electron desktop shell, notifications are routed
 // through the OS-native notification API (via the preload bridge) instead of
@@ -95,7 +93,8 @@ export function showNotification({
   // no-op rather than let it escape into the caller.
   let notification: Notification;
   try {
-    notification = new Notification(title, { body, tag });
+    const options: NotificationOptions & { renotify: boolean } = { body, tag, renotify: false };
+    notification = new Notification(title, options);
   } catch {
     return null;
   }

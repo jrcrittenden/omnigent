@@ -535,3 +535,26 @@ def test_collapsing_the_rail_sticks_across_reload_and_new_sessions(
     page.get_by_role("button", name="Expand right panel").click()
     expect(page.get_by_role("complementary", name="Workspace")).to_be_visible()
     assert _stored_default(page) == "open", "reopening the rail did not record the open state"
+
+
+def test_install_prompt_survives_navigation_to_general_settings(
+    page: Page,
+    appearance_url: str,
+) -> None:
+    """The prompt can arrive before the General section creates its button."""
+    _open_appearance(page, appearance_url)
+    page.evaluate(
+        """() => {
+            window.installCalls = 0;
+            const event = new Event('beforeinstallprompt', { cancelable: true });
+            event.prompt = async () => { window.installCalls++; return { outcome: 'dismissed' }; };
+            window.dispatchEvent(event);
+            if (!event.defaultPrevented) throw new Error('Prompt was not captured');
+        }"""
+    )
+    page.get_by_role("link", name="General", exact=True).click()
+    install = page.get_by_role("button", name="Install app", exact=True)
+    expect(install).to_be_visible()
+    install.click()
+    expect(install).to_have_count(0)
+    assert page.evaluate("window.installCalls") == 1

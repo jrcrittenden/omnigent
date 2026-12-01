@@ -8,6 +8,7 @@ export interface SessionDraft extends ComposerDraft {
 const SESSION_DRAFTS_KEY = "omnigent.sessionDrafts";
 const listeners = new Set<() => void>();
 const retiredDraftIds = new Set<string>();
+let acceptingDrafts = true;
 
 function loadDraftsFromStorage(): Map<string, SessionDraft> {
   if (typeof window === "undefined") return new Map();
@@ -63,7 +64,7 @@ export function getSessionDraft(conversationId: string): SessionDraft | undefine
 }
 
 export function setSessionDraft(conversationId: string, draft: SessionDraft): void {
-  if (retiredDraftIds.has(conversationId)) return;
+  if (!acceptingDrafts || retiredDraftIds.has(conversationId)) return;
   if (draft.text === "" && draft.files.length === 0) {
     sessionDrafts.delete(conversationId);
   } else {
@@ -149,8 +150,15 @@ export function useSessionDraftIds(enabled = true): string {
 
 /** Clear all drafts, primarily for logout/reset flows and isolated tests. */
 export function clearSessionDrafts(): void {
+  acceptingDrafts = true;
   sessionDrafts.clear();
   retiredDraftIds.clear();
   saveDraftsToStorage();
   notifyListeners();
+}
+
+/** Discard authenticated drafts and reject late composer cleanup writes. */
+export function discardSessionDrafts(): void {
+  clearSessionDrafts();
+  acceptingDrafts = false;
 }

@@ -115,6 +115,43 @@ async def test_gateway_denied_request_never_executes(client, backend, monkeypatc
     backend.call_tool.assert_not_awaited()
 
 
+@pytest.mark.parametrize("backend", ["custom"], indirect=True)
+@pytest.mark.parametrize("method", ["tools/list", "tools/call"])
+async def test_custom_governance_backend_failure_never_falls_back(
+    client, backend, launch_registry, monkeypatch, method
+):
+    session_id = await selected_session(client)
+    fallback = AsyncMock(side_effect=AssertionError("direct upstream must not execute"))
+    monkeypatch.setattr(launch_registry, "execute", fallback)
+    operation = backend.list_tools if method == "tools/list" else backend.call_tool
+    operation.side_effect = RuntimeError("governance unavailable")
+
+    response = await rpc(client, session_id, method)
+
+    assert response.status_code == 200
+    assert "error" in response.json()
+    operation.assert_awaited_once()
+    fallback.assert_not_awaited()
+
+
+@pytest.mark.parametrize("backend", ["custom"], indirect=True)
+async def test_gateway_discovery_does_not_evaluate_tool_call_policy(client, backend, monkeypatch):
+    """Discovery requires a separate governance check at the custom backend."""
+    session_id = await selected_session(client)
+    seen = policy(monkeypatch, call_action=PolicyAction.DENY)
+
+    listed = await rpc(client, session_id, "tools/list", {})
+
+    assert "result" in listed.json()
+    backend.list_tools.assert_awaited_once()
+    assert seen == []
+
+    denied = await rpc(client, session_id)
+    assert "Denied by policy" in denied.json()["error"]["message"]
+    assert [context.phase for context in seen] == [Phase.TOOL_CALL]
+    backend.call_tool.assert_not_awaited()
+
+
 @pytest.mark.parametrize("backend", ["default", "custom"], indirect=True)
 @pytest.mark.parametrize("action", [PolicyAction.DENY, PolicyAction.ASK])
 async def test_gateway_withholds_restricted_result(client, backend, monkeypatch, action):

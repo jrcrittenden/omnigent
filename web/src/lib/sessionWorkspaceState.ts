@@ -41,6 +41,29 @@ export interface SessionWorkspaceState {
   selectedSideChatId?: string | null;
 }
 
+// Web windows keep a local snapshot; the profile store seeds future windows.
+let windowIsolation = false;
+let sessionEnded = false;
+
+/** Enabled by the web entrypoint; native and embedded hosts retain their storage. */
+export function setWorkspaceWindowIsolation(enabled: boolean): void {
+  windowIsolation = enabled;
+  sessionEnded = false;
+}
+
+export function clearWindowWorkspaceState(): void {
+  sessionEnded = true;
+  try {
+    window.sessionStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(STORAGE_KEY);
+    for (const key of Object.keys(window.sessionStorage)) {
+      if (key.startsWith("omnigent.web.panel-key:")) window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Storage can be unavailable in restricted browser contexts.
+  }
+}
+
 const STORAGE_KEY = "omnigent:session-workspace-state";
 // Cap stored sessions so the store can't grow without bound. The
 // least-recently-touched entries (front of the array) are pruned first once the
@@ -123,9 +146,13 @@ function sanitize(entry: unknown): SessionWorkspaceState {
 }
 
 function readStore(): Store {
-  if (typeof window === "undefined") return [];
+  if (sessionEnded || typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    let raw = windowIsolation ? window.sessionStorage.getItem(STORAGE_KEY) : null;
+    if (raw === null) {
+      raw = window.localStorage.getItem(STORAGE_KEY);
+      if (windowIsolation) window.sessionStorage.setItem(STORAGE_KEY, raw ?? "[]");
+    }
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -143,8 +170,9 @@ function readStore(): Store {
 }
 
 function writeStore(store: Store): void {
-  if (typeof window === "undefined") return;
+  if (sessionEnded || typeof window === "undefined") return;
   try {
+    if (windowIsolation) window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(store));
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
   } catch {
     // Storage quota/access errors must not break panel interactions.

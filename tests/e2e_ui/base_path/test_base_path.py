@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import pytest
 from playwright.sync_api import Page, Request, expect
@@ -65,6 +65,13 @@ def test_root_loads_under_base_path(base_path_server: BasePathServer, page: Page
     expect(page.locator("#root")).not_to_be_empty()
     assert page.evaluate("window.__OMNIGENT_BASE_PATH__") == base_path_server.base_path
     assert not _failed_asset_requests(requests)
+    manifest_url = page.locator('link[rel="manifest"]').evaluate("link => link.href")
+    assert manifest_url == f"{base_path_server.prefixed_url}/manifest.webmanifest"
+    response = page.request.get(manifest_url)
+    assert response.ok
+    assert response.headers["content-type"].startswith("application/manifest+json")
+    manifest = response.json()
+    assert urljoin(manifest_url, manifest["start_url"]) == f"{base_path_server.prefixed_url}/"
 
 
 def test_deep_link_navigation_loads_assets_under_base_path(
@@ -85,6 +92,13 @@ def test_deep_link_navigation_loads_assets_under_base_path(
 
     expect(page.locator("#root")).not_to_be_empty()
     assert not _failed_asset_requests(requests)
+    manifest_url = page.locator('link[rel="manifest"]').evaluate("link => link.href")
+    assert manifest_url == f"{base_path_server.prefixed_url}/manifest.webmanifest"
+    response = page.request.get(manifest_url)
+    assert response.ok
+    assert response.headers["content-type"].startswith("application/manifest+json")
+    manifest = response.json()
+    assert urljoin(manifest_url, manifest["start_url"]) == f"{base_path_server.prefixed_url}/"
 
 
 def test_websocket_and_api_urls_are_prefixed(base_path_server: BasePathServer, page: Page) -> None:

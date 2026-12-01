@@ -103,7 +103,7 @@ describe("showNotification", () => {
     expect(result).not.toBeNull();
     expect(instances).toHaveLength(1);
     expect(instances[0].title).toBe("My Session");
-    expect(instances[0].options).toMatchObject({ body: "Done", tag: "t1" });
+    expect(instances[0].options).toMatchObject({ body: "Done", tag: "t1", renotify: false });
   });
 
   it("returns null and shows nothing when permission is not granted", () => {

@@ -1,3 +1,4 @@
+import { appWindowHref, isStandaloneWeb } from "@/lib/installableApp";
 import { filterSessionScope } from "@/lib/sessionVisibility";
 import { getCurrentUserId } from "@/lib/identity";
 import { PinCapacityContext, SidebarConfigContext } from "@/lib/sidebarConfig";
@@ -32,6 +33,7 @@ import {
   ArchiveRestoreIcon,
   CheckIcon,
   CheckIcon as CheckMarkIcon,
+  ExternalLinkIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
@@ -1199,6 +1201,18 @@ function SidebarImpl({
                   />
                 </Link>
               </Button>
+              {isStandaloneWeb() && (
+                <Button
+                  asChild
+                  variant="ghost"
+                  className={cn(SIDEBAR_ROW, "w-full justify-start border-0 font-normal")}
+                >
+                  <a href={appWindowHref()} target="_blank" rel="noopener">
+                    <ExternalLinkIcon className="ui-icon" />
+                    New window
+                  </a>
+                </Button>
+              )}
               {/* Keep Scheduled in the primary nav group with the same row treatment as New session. */}
               <Button
                 asChild
@@ -3990,6 +4004,18 @@ function ConversationMenuItems({
 
   return (
     <>
+      {isStandaloneWeb() && (
+        <C.Item asChild disabled={conversation.id.startsWith("temp:")}>
+          <a
+            href={conversation.id.startsWith("temp:") ? undefined : appWindowHref(conversation.id)}
+            target="_blank"
+            rel="noopener"
+          >
+            <ExternalLinkIcon className="size-3.5" />
+            Open conversation in new window
+          </a>
+        </C.Item>
+      )}
       {/* Pin/Unpin — mobile-only (md:hidden); desktop uses the
           hover-revealed quick-pin button. Archived rows omit it (archive
           outranks pin). */}

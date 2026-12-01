@@ -87,6 +87,9 @@ user-visible behavior. It then uses exactly these four H2 sections in order:
 
 ## Features
 
+- [Installable web app](./installable-web-app.md) covers installation, independent
+  windows, draft and workspace persistence, and shared authentication.
+
 - [Custom agents](./custom-agents.md) covers Settings listing, creation, summary
   review, deletion, and capability gating.
 

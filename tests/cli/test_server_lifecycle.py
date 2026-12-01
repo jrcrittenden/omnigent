@@ -467,3 +467,53 @@ def test_server_stop_finds_untracked_orphan_when_pidfile_lost(
 
     assert result.exit_code == 0, result.output
     assert "Stopped the background server." in result.output
+
+
+# ── foreground server database URI ─────────────────────────────────
+
+
+class _DbUriResolved(Exception):
+    """Raised by the stubbed store-dir hook to stop before any store connects."""
+
+
+def _capture_resolved_db_uri(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stub the foreground server's pre-store hook so it records the resolved URI.
+
+    :param monkeypatch: Pytest monkeypatch fixture.
+    :returns: List that receives the resolved database URI as its only element.
+    """
+    captured: list[str] = []
+
+    def _record(db_uri: str) -> None:
+        captured.append(db_uri)
+        raise _DbUriResolved
+
+    monkeypatch.setattr("omnigent.cli._ensure_sqlite_parent_dir", _record)
+    return captured
+
+
+def test_server_database_uri_falls_back_to_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Foreground ``server`` uses ``OMNIGENT_DATABASE_URI`` when no ``--database-uri`` is given."""
+    env_uri = "postgresql+psycopg://u:p@localhost:5432/omnigent"
+    monkeypatch.setenv("OMNIGENT_DATABASE_URI", env_uri)
+    captured = _capture_resolved_db_uri(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["server", "--host", "127.0.0.1", "--no-open"])
+
+    assert isinstance(result.exception, _DbUriResolved), result.output
+    assert captured == [env_uri]
+
+
+def test_server_database_uri_flag_beats_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An explicit ``--database-uri`` wins over ``OMNIGENT_DATABASE_URI``."""
+    monkeypatch.setenv("OMNIGENT_DATABASE_URI", "postgresql+psycopg://u:p@env-host/db")
+    captured = _capture_resolved_db_uri(monkeypatch)
+    flag_uri = "sqlite:////tmp/flag.db"
+
+    result = CliRunner().invoke(
+        cli,
+        ["server", "--host", "127.0.0.1", "--no-open", "--database-uri", flag_uri],
+    )
+
+    assert isinstance(result.exception, _DbUriResolved), result.output
+    assert captured == [flag_uri]

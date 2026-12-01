@@ -4432,9 +4432,13 @@ def server(
     if config_path:
         os.environ["OMNIGENT_CONFIG"] = str(Path(config_path).resolve())
 
-    # CLI args take precedence over config file, which takes precedence
-    # over defaults.
-    db_uri = database_uri or cfg.get("database_uri", _default_db_uri())
+    # CLI args take precedence over OMNIGENT_DATABASE_URI, which takes
+    # precedence over the config file, which takes precedence over defaults.
+    db_uri = (
+        database_uri
+        or os.environ.get("OMNIGENT_DATABASE_URI")
+        or cfg.get("database_uri", _default_db_uri())
+    )
     conv_db_uri = conversation_database_uri or cfg.get("conversation_database_uri", None)
     art_loc = artifact_location or cfg.get("artifact_location", _default_artifact_location())
 

@@ -5,6 +5,19 @@ import { serializeReplyDraft, type StoredReplyDraft } from "./replyDraft";
 const key = "omnigent.sessionDrafts";
 
 describe("session drafts", () => {
+  it("rejects composer cleanup after sign-out until a fresh session starts", async () => {
+    const { setSessionDraft, getSessionDraft, discardSessionDrafts, clearSessionDrafts } =
+      await import("./sessionDrafts");
+    setSessionDraft("chat", { text: "private draft", files: [] });
+    discardSessionDrafts();
+    setSessionDraft("chat", { text: "late cleanup", files: [] });
+    expect(getSessionDraft("chat")).toBeUndefined();
+    expect(sessionStorage.getItem(key)).toBeNull();
+    clearSessionDrafts();
+    setSessionDraft("chat", { text: "new session", files: [] });
+    expect(getSessionDraft("chat")?.text).toBe("new session");
+  });
+
   beforeEach(() => {
     vi.resetModules();
     sessionStorage.clear();

@@ -2073,6 +2073,94 @@ def test_get_openai_client_api_key_override_wins_over_env_base_url(monkeypatch):
     assert captured["base_url"] == "https://spec-gateway.example.com/openai/v1"
 
 
+@pytest.mark.parametrize("wire_api", ["responses", "chat"])
+@pytest.mark.parametrize("status_code", [200, 403])
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_explicit_inference_gateway_records_request_without_provider_fallback(
+    monkeypatch, wire_api, status_code, streaming
+):
+    """Exercise the real SDK transport with conflicting ambient provider settings."""
+    import json
+
+    import openai
+
+    from omnigent.inner.openai_agents_sdk_executor import _get_openai_async_client
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://unapproved.example.test/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "unapproved-dummy-key")
+    recorded = []
+
+    def record(request):
+        recorded.append(request)
+        if status_code != 200:
+            return httpx.Response(status_code, json={"error": {"message": "policy denied"}})
+        if streaming:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b"data: [DONE]\n\n",
+            )
+        if wire_api == "chat":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chat-probe",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "governed-model",
+                    "choices": [],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "response-probe",
+                "object": "response",
+                "created_at": 0,
+                "model": "governed-model",
+                "output": [],
+            },
+        )
+
+    sdk_client = openai.AsyncOpenAI
+
+    def recording_client(**kwargs):
+        return sdk_client(
+            **kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(record))
+        )
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", recording_client)
+    async with _get_openai_async_client(
+        api_key="approved-dummy-key",
+        base_url_override="https://approved.example.test/v1",
+    ) as client:
+        if wire_api == "responses":
+            call = client.responses.create(model="governed-model", input="probe", stream=streaming)
+        else:
+            call = client.chat.completions.create(
+                model="governed-model",
+                messages=[{"role": "user", "content": "probe"}],
+                stream=streaming,
+            )
+        if status_code == 200:
+            response = await call
+            if streaming:
+                async for _ in response:
+                    pass
+        else:
+            with pytest.raises(openai.PermissionDeniedError):
+                await call
+
+    assert len(recorded) == 1
+    request = recorded[0]
+    path = "/responses" if wire_api == "responses" else "/chat/completions"
+    assert str(request.url) == "https://approved.example.test/v1" + path
+    assert request.headers["authorization"] == "Bearer approved-dummy-key"
+    payload = json.loads(request.content)
+    assert payload["model"] == "governed-model"
+    assert payload["stream"] is streaming
+
+
 def test_get_openai_client_api_key_no_env_defaults_to_openai(monkeypatch):
     """A genuine OpenAI key with no gateway anywhere still defaults to OpenAI.
 

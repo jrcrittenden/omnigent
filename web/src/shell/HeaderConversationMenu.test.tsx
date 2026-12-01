@@ -168,6 +168,7 @@ describe("HeaderConversationMenu", () => {
     // Rename and Move session live in the kebab on desktop too, alongside the
     // breadcrumb title (HeaderTitle) and folder tag (HeaderProjectTag) shortcuts.
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
+      "Open conversation in new window",
       "Pin",
       "Share",
       "Fork",
@@ -188,7 +189,7 @@ describe("HeaderConversationMenu", () => {
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
 
-    expect(screen.getByRole("menuitem", { name: "Pin" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Open conversation in new window" })).toHaveFocus();
   });
 
   it("runs pin and mark-unread actions for the active session", () => {
@@ -531,6 +532,7 @@ describe("HeaderConversationMenu", () => {
     openMenu();
 
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
+      "Open conversation in new window",
       "Pin",
       "Share",
       "Fork",
@@ -553,6 +555,7 @@ describe("HeaderConversationMenu", () => {
     openMenu();
 
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
+      "Open conversation in new window",
       "Pin",
       "Share",
       "Fork",

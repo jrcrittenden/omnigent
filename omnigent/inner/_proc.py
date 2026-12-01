@@ -446,3 +446,19 @@ def process_alive(pid: int) -> bool:
     except psutil.AccessDenied:
         # Exists but belongs to another user / can't introspect -> alive.
         return True
+
+
+def parent_pid_of(pid: int) -> int | None:
+    """
+    Return the parent pid of ``pid``, or ``None`` when it cannot be read.
+
+    :param pid: The process id to inspect, e.g. ``os.getppid()``.
+    :returns: Its parent's pid, e.g. ``1234``, or ``None`` if the process is
+        gone or not introspectable.
+    """
+    if pid <= 0:
+        return None
+    try:
+        return int(psutil.Process(pid).ppid())
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return None

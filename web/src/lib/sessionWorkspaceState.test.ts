@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { readSessionWorkspaceState, writeSessionWorkspaceState } from "./sessionWorkspaceState";
+import {
+  readSessionWorkspaceState,
+  writeSessionWorkspaceState,
+  setWorkspaceWindowIsolation,
+  clearWindowWorkspaceState,
+} from "./sessionWorkspaceState";
 
 const STORAGE_KEY = "omnigent:session-workspace-state";
 // Mirrors MAX_SESSIONS in the source; the pruning tests below seed exactly this
@@ -8,6 +13,8 @@ const MAX_SESSIONS = 100;
 
 afterEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
+  setWorkspaceWindowIsolation(false);
 });
 
 describe("sessionWorkspaceState", () => {
@@ -129,5 +136,33 @@ describe("sessionWorkspaceState", () => {
       JSON.stringify([{ id: "conv_b", state: { open: true, widthPx: -5, rightRailTab: "bogus" } }]),
     );
     expect(readSessionWorkspaceState("conv_b")).toEqual({ open: true });
+  });
+});
+
+describe("web window isolation", () => {
+  it("seeds each window once without following another window's layout", () => {
+    writeSessionWorkspaceState("chat", { open: true, widthPx: 300 });
+    setWorkspaceWindowIsolation(true);
+    expect(readSessionWorkspaceState("chat").widthPx).toBe(300);
+    const firstWindow = sessionStorage.getItem(STORAGE_KEY)!;
+    sessionStorage.clear();
+    writeSessionWorkspaceState("chat", { widthPx: 600 });
+    const secondWindow = sessionStorage.getItem(STORAGE_KEY)!;
+    sessionStorage.setItem(STORAGE_KEY, firstWindow);
+    expect(readSessionWorkspaceState("chat").widthPx).toBe(300);
+    sessionStorage.setItem(STORAGE_KEY, secondWindow);
+    expect(readSessionWorkspaceState("chat").widthPx).toBe(600);
+  });
+
+  it("preserves an empty window snapshot and clears seeds on sign-out", () => {
+    setWorkspaceWindowIsolation(true);
+    expect(readSessionWorkspaceState("chat")).toEqual({});
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([{ id: "chat", state: { open: true } }]));
+    expect(readSessionWorkspaceState("chat")).toEqual({});
+    sessionStorage.setItem("omnigent.web.panel-key:chat", "terminal");
+    clearWindowWorkspaceState();
+    writeSessionWorkspaceState("chat", { widthPx: 777 });
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(sessionStorage.getItem("omnigent.web.panel-key:chat")).toBeNull();
   });
 });

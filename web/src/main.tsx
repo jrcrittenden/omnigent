@@ -1,3 +1,6 @@
+import { initInstallPrompt, isStandaloneWeb } from "./lib/installableApp";
+import { initWindowSession } from "./lib/windowSession";
+import { setWorkspaceWindowIsolation } from "./lib/sessionWorkspaceState";
 import { appConfig } from "./appConfig";
 import { IdentityAwareSidebarDataProvider } from "./hooks/useSidebarData";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -39,6 +42,8 @@ import "./index.css";
 // and a trace begins in the browser. No-op unless a collector endpoint is
 // configured (VITE_OTEL_EXPORTER_OTLP_ENDPOINT).
 initBrowserTelemetry();
+initInstallPrompt();
+setWorkspaceWindowIsolation(isStandaloneWeb());
 
 // Single client at module scope — shared across the whole app.
 //
@@ -192,4 +197,9 @@ root.render(
 // a proxy-less deploy is unaffected.
 void bootIdentityGate.then(() => {
   if (isLoginRedirectPending()) root.render(<PageLoading label="Opening sign-in…" />);
+});
+
+initWindowSession(() => {
+  queryClient.clear();
+  root.render(<PageLoading label="Opening sign-in…" />);
 });

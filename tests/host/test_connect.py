@@ -1020,6 +1020,85 @@ async def test_handle_launch_attributes_spawn_failure_to_host(
     assert failure.attributes["error_phase"] == "runner_launch"
 
 
+async def test_handle_launch_refuses_every_launch_when_run_as_config_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A malformed RunAs config fails closed instead of running as the daemon user."""
+    monkeypatch.setenv("OMNIGENT_HOST_RUN_AS_MAP", "/srv/a")
+    host = _make_host_process()
+    spawn = Mock(side_effect=AssertionError("must not spawn"))
+    monkeypatch.setattr(host, "_spawn_runner_proc", spawn)
+    monkeypatch.setattr(host, "_spawn_run_as_runner_proc", spawn)
+
+    result = await host._handle_launch(
+        HostLaunchRunnerFrame(
+            request_id="req_bad_run_as",
+            binding_token="token_bad_run_as",
+            workspace=str(tmp_path),
+            session_id="session_bad_run_as",
+        )
+    )
+
+    assert result.status == "failed"
+    assert result.error is not None
+    assert "run-as configuration is invalid" in result.error
+    spawn.assert_not_called()
+
+
+async def test_handle_launch_routes_mapped_workspace_through_run_as_spawn(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A workspace under a mapped path launches via sudo; others stay direct."""
+    import pwd
+
+    other = next(
+        (
+            entry.pw_name
+            for entry in pwd.getpwall()
+            if entry.pw_uid not in (0, os.geteuid()) and entry.pw_name.isidentifier()
+        ),
+        None,
+    )
+    if other is None:
+        pytest.skip("no second non-root account on this machine")
+    mapped = tmp_path / "mapped"
+    unmapped = tmp_path / "unmapped"
+    mapped.mkdir()
+    unmapped.mkdir()
+    monkeypatch.setenv("OMNIGENT_HOST_RUN_AS_MAP", f"{mapped}={other}")
+    host = _make_host_process()
+    calls: list[tuple[str, str | None]] = []
+
+    def _direct(env: dict[str, str], slug: str, workspace: Path) -> tuple[object, Path]:
+        calls.append((str(workspace), None))
+        return _FakeSpawnedProc(), tmp_path / "direct.log"
+
+    def _run_as(env: dict[str, str], slug: str, workspace: Path, user: str) -> tuple[object, Path]:
+        calls.append((str(workspace), user))
+        return _FakeSpawnedProc(), tmp_path / "run_as.log"
+
+    monkeypatch.setattr(host, "_current_auth_token", lambda **_kwargs: None)
+    monkeypatch.setattr(host, "_spawn_runner_proc", _direct)
+    monkeypatch.setattr(host, "_spawn_run_as_runner_proc", _run_as)
+    monkeypatch.setattr(host, "_watch_runner", AsyncMock())
+    monkeypatch.setattr(host, "_watch_runner_connect", AsyncMock())
+
+    for name, workspace in (("mapped", mapped), ("unmapped", unmapped)):
+        result = await host._handle_launch(
+            HostLaunchRunnerFrame(
+                request_id=f"req_{name}",
+                binding_token=f"token_{name}",
+                workspace=str(workspace),
+                session_id=f"session_{name}",
+            )
+        )
+        assert result.status == "launched", result.error
+
+    assert calls == [(str(mapped), other), (str(unmapped), None)]
+
+
 @pytest.mark.parametrize("binding_token", ["token_abc", "", "   "])
 @pytest.mark.parametrize(
     ("harness", "selected_pi_version", "harness_ready", "inference_bound"),
@@ -7229,6 +7308,102 @@ def _spawn_with_fake_zygote(
     monkeypatch.setattr("omnigent.host.connect.subprocess.Popen", _fake_popen)
     host._spawn_runner_proc({}, "slug", tmp_path)
     return host, popen_argvs
+
+
+class _FakeSudoProc:
+    """Popen stand-in for a sudo launch that captures its stdin payload."""
+
+    pid = 31338
+
+    def __init__(self) -> None:
+        """Expose a writable stdin buffer."""
+        self.stdin = _CapturingStdin()
+
+    def poll(self) -> int | None:
+        """Report the fake runner still running."""
+        return None
+
+
+class _CapturingStdin:
+    """Write-once stdin that records the bytes written to it."""
+
+    def __init__(self) -> None:
+        """Start empty and open."""
+        self.data = b""
+        self.closed = False
+
+    def write(self, data: bytes) -> int:
+        """Record *data*."""
+        self.data += data
+        return len(data)
+
+    def close(self) -> None:
+        """Mark closed."""
+        self.closed = True
+
+
+def test_run_as_spawn_bypasses_zygote_and_sends_env_on_stdin(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A RunAs launch goes through sudo, not the zygote, with secrets off argv."""
+    from omnigent.host.run_as import RUN_AS_BOOTSTRAP_MODULE, RunAsConfig
+    from omnigent.runner.identity import RUNNER_PRIVILEGE_HOP_ENV_VAR
+
+    host = _make_host_process()
+    zygote = _FakeZygote(fail_at="fork", running=True)
+    host._zygote = zygote  # type: ignore[assignment]
+    host._zygote_disabled = False
+    host._run_as_config = RunAsConfig(
+        workspace_map=(),
+        default_user="svc-agent",
+        allowed_users=frozenset({"svc-agent"}),
+        python="/opt/omni/bin/python",
+        spool_root=tmp_path / "spool",
+    )
+    inference = tmp_path / "inference.json"
+    inference.write_text('{"providers": {}}', encoding="utf-8")
+    launched: list[tuple[list[str], dict[str, object]]] = []
+    fake = _FakeSudoProc()
+
+    def _fake_popen(argv: list[str], **kwargs: object) -> _FakeSudoProc:
+        launched.append((list(argv), kwargs))
+        return fake
+
+    monkeypatch.setattr("omnigent.host.connect.subprocess.Popen", _fake_popen)
+    env = {
+        RUNNER_TUNNEL_BINDING_TOKEN_ENV_VAR: "secret-binding",
+        "HOME": str(Path.home()),
+        "OMNIGENT_INFERENCE_CONFIG": str(inference),
+    }
+
+    proc, log_path = host._spawn_run_as_runner_proc(env, "conv_x-", tmp_path, "svc-agent")
+
+    assert proc is fake
+    assert zygote.start_calls == 0
+    ((argv, kwargs),) = launched
+    assert argv == [
+        "/usr/bin/sudo",
+        "-n",
+        "-H",
+        "-u",
+        "svc-agent",
+        "--",
+        "/opt/omni/bin/python",
+        "-P",
+        "-m",
+        RUN_AS_BOOTSTRAP_MODULE,
+    ]
+    assert "secret-binding" not in " ".join(argv)
+    assert "secret-binding" not in json.dumps(kwargs["env"])
+    payload = json.loads(fake.stdin.data)
+    assert fake.stdin.closed
+    assert payload["env"][RUNNER_TUNNEL_BINDING_TOKEN_ENV_VAR] == "secret-binding"
+    assert payload["env"][RUNNER_PRIVILEGE_HOP_ENV_VAR] == "1"
+    assert "HOME" not in payload["env"]
+    assert payload["files"] == {"OMNIGENT_INFERENCE_CONFIG": '{"providers": {}}'}
+    assert log_path.parent.parent == tmp_path / "spool"
+    assert (log_path.parent.stat().st_mode & 0o7777) == 0o1733
 
 
 def test_dead_zygote_is_reaped_and_respawnable(

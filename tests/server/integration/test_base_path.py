@@ -105,11 +105,13 @@ def test_rewrite_web_ui_index_prefixes_and_injects_with_base() -> None:
         "<!doctype html><head>"
         '<base href="/" />'
         '<link rel="icon" href="./favicon.svg" />'
+        '<link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials" />'
         '<script type="module" src="./assets/index-AbCd1234.js"></script></head>'
     )
     out = app_module._rewrite_web_ui_index(html, "/proxy/6767")
     assert 'src="/proxy/6767/assets/index-AbCd1234.js"' in out
     assert 'href="/proxy/6767/favicon.svg"' in out
+    assert 'href="/proxy/6767/manifest.webmanifest" crossorigin="use-credentials"' in out
     assert 'window.__OMNIGENT_BASE_PATH__ = "/proxy/6767"' in out
     # The injected global must precede the entry module script so it runs first.
     assert out.index("__OMNIGENT_BASE_PATH__") < out.index("assets/index-AbCd1234.js")
@@ -210,6 +212,7 @@ def _make_web_ui(tmp_path: Path) -> Path:
     (web_ui_dist / "index.html").write_text(
         "<!doctype html><html><head>"
         '<link rel="icon" href="./favicon.svg" />'
+        '<link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials" />'
         '<script type="module" crossorigin src="./assets/index-AbCd1234.js"></script>'
         "</head><body><div id='root'></div></body></html>"
     )

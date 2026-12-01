@@ -18,8 +18,11 @@ default ``pytest`` run.
 
 from __future__ import annotations
 
+import json
+import struct
 import subprocess
 from pathlib import Path
+from urllib.parse import urljoin
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _WEB_DIR = _REPO_ROOT / "web"
@@ -59,3 +62,34 @@ def test_embed_build_ships_no_service_worker(built_spa: None, tmp_path: Path) ->
         "must not emit a service worker or manifest (it loads inside a host "
         "app's origin)"
     )
+
+
+def test_standalone_installation_assets(built_spa: None) -> None:
+    """The emitted manifest resolves within each deployment, including deep links."""
+    output = _REPO_ROOT / "omnigent/server/static/web-ui"
+    manifest = json.loads((output / "manifest.webmanifest").read_text())
+    assert "id" not in manifest
+    assert manifest["display"] == "standalone"
+    assert manifest["launch_handler"]["client_mode"] == "navigate-new"
+    identities = set()
+    for base in ("/", "/proxy/6767/"):
+        manifest_url = f"https://example.test{base}manifest.webmanifest"
+        start = urljoin(manifest_url, manifest["start_url"])
+        identities.add(start)
+        assert start == f"https://example.test{base}"
+        assert urljoin(manifest_url, manifest["scope"]) == start
+        for icon in manifest["icons"]:
+            assert urljoin(manifest_url, icon["src"]).startswith(start)
+    assert len(identities) == 2
+    assert {(icon["sizes"], icon["purpose"]) for icon in manifest["icons"]} == {
+        (f"{size}x{size}", purpose) for size in (192, 512) for purpose in ("any", "maskable")
+    }
+    for icon in manifest["icons"]:
+        data = (output / icon["src"]).read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height = struct.unpack(">II", data[16:24])
+        assert icon["sizes"] == f"{width}x{height}"
+    html = (output / "index.html").read_text()
+    assert 'rel="manifest"' in html
+    assert 'href="./manifest.webmanifest"' in html
+    assert not (output / "sw.js").exists()

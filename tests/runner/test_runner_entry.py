@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.inner import _proc
 from omnigent.native import _native_forwarder_health as native_forwarder_health
 from omnigent.native import native_terminal
 from omnigent.runner._entry import (
@@ -2315,6 +2316,23 @@ def test_parent_is_orphaned_true_when_reparented() -> None:
     # A pid that is definitely not our real parent (simulates having been
     # reparented away from the launcher after it died).
     assert _parent_is_orphaned(os.getppid() + 100000) is True
+
+
+def test_parent_is_orphaned_accepts_daemon_as_grandparent_after_sudo_hop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under host RunAs the runner's parent is sudo; the daemon is its grandparent.
+
+    :returns: None.
+    """
+    from omnigent.runner.identity import RUNNER_PRIVILEGE_HOP_ENV_VAR
+
+    grandparent = _proc.parent_pid_of(os.getppid())
+    assert grandparent is not None
+    assert _parent_is_orphaned(grandparent) is True
+    monkeypatch.setenv(RUNNER_PRIVILEGE_HOP_ENV_VAR, "1")
+    assert _parent_is_orphaned(grandparent) is False
+    assert _parent_is_orphaned(grandparent + 100000) is True
 
 
 def test_run_parent_death_killer_requests_shutdown_then_hard_exits() -> None:

@@ -312,3 +312,61 @@ def test_contract_records_binary_upload_and_returns_file_resource(
     assert request["content_type"].startswith("multipart/form-data; boundary=")
     assert request["body_length"] > len(_PNG)
     assert _PNG in request["body_bytes"]
+
+
+def test_app_windows_keep_drafts_and_workspace_independent(
+    page: Page,
+    chat_session_contract: ChatSessionContract,
+) -> None:
+    """Two real SPA windows share the server conversation, not local editing state."""
+    chat = chat_session_contract
+    page.goto(chat.url)
+    chat.wait_for_stream()
+    draft = page.get_by_label("Message the agent")
+    expect(draft).to_be_visible(timeout=20_000)
+    draft.fill("First window draft")
+    # Open through the real header action rather than manufacturing a second tab.
+    page.get_by_test_id("header-conversation-actions").click()
+    with page.context.expect_page() as opened:
+        page.get_by_role("menuitem", name="Open conversation in new window").click()
+    second = opened.value
+    try:
+        second_draft = second.get_by_label("Message the agent")
+        expect(second_draft).to_be_visible(timeout=20_000)
+        expect(second_draft).to_have_value("")
+        second_draft.fill("Second window draft")
+        workspace_key = "omnigent:session-workspace-state"
+        first_layout = page.evaluate("key => sessionStorage.getItem(key)", workspace_key)
+        second.evaluate(
+            """key => localStorage.setItem(key,
+                JSON.stringify([{ id: 'other', state: { widthPx: 777 } }]))""",
+            workspace_key,
+        )
+        page.reload()
+        expect(page.get_by_label("Message the agent")).to_have_value(
+            "First window draft", timeout=20_000
+        )
+        assert page.evaluate("key => sessionStorage.getItem(key)", workspace_key) == first_layout
+        second.reload()
+        expect(second.get_by_label("Message the agent")).to_have_value(
+            "Second window draft", timeout=20_000
+        )
+        second.close()
+        expect(page.get_by_label("Message the agent")).to_have_value("First window draft")
+        new_window = page.get_by_role("link", name="New window", exact=True)
+        expect(new_window).to_have_attribute("rel", "noopener")
+        row = page.get_by_role("link", name="Browser chat session", exact=False).first
+        row.click(button="right")
+        expect(
+            page.get_by_role("menuitem", name="Open conversation in new window")
+        ).to_have_attribute("href", f"/c/{chat.session_id}")
+        page.keyboard.press("Escape")
+        row.hover()
+        page.get_by_test_id("conversation-actions").first.click()
+        expect(
+            page.get_by_role("menuitem", name="Open conversation in new window")
+        ).to_have_attribute("target", "_blank")
+        page.keyboard.press("Escape")
+    finally:
+        if not second.is_closed():
+            second.close()

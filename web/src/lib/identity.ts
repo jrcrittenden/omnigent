@@ -342,6 +342,7 @@ let loginRedirectPending = false;
 function redirectToLogin(loginUrl: string): boolean {
   if (loginRedirectPending) return false;
   loginRedirectPending = true;
+  window.dispatchEvent(new Event("omnigent:auth-invalid"));
   const returnTo = encodeURIComponent(window.location.pathname + window.location.search);
   window.location.href = `${withBasePath(loginUrl)}?return_to=${returnTo}`;
   return true;

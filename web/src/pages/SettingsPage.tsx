@@ -1,3 +1,6 @@
+import { clearWindowSession } from "@/lib/windowSession";
+import { toast } from "sonner";
+import { installApp, useCanInstall } from "@/lib/installableApp";
 /**
  * Settings page (``/settings``).
  *
@@ -1724,9 +1727,25 @@ function TerminalClipboardControl() {
 
 /** App-wide behavior settings. */
 function GeneralSection() {
+  const canInstall = useCanInstall();
   return (
     <Section title="General" description="Configure general Omnigent behavior.">
       <div className="flex flex-col gap-6">
+        {canInstall && (
+          <SettingsGroup title="App">
+            <Button
+              onClick={() =>
+                void installApp().catch(() =>
+                  toast.error(
+                    "Installation could not be started. Try your browser’s install menu.",
+                  ),
+                )
+              }
+            >
+              Install app
+            </Button>
+          </SettingsGroup>
+        )}
         <SettingsGroup title="Composer" testId="settings-group-composer">
           <ComposerSendShortcutControl />
           <div className="mt-4 border-t border-border pt-4">
@@ -2511,6 +2530,7 @@ function AccountSection() {
     // the session cookie (and honors the IdP end-session endpoint when
     // configured). A hard navigation lets the browser follow it and resets
     // client caches.
+    clearWindowSession();
     window.location.href = withBasePath("/auth/logout");
   }, [accountsEnabled]);
 

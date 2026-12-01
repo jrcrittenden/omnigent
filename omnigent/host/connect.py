@@ -130,6 +130,15 @@ from omnigent.host.git_worktree import (
 )
 from omnigent.host.identity import HostIdentity, load_or_create_host_identity
 from omnigent.host.maintenance import HostMaintenanceJanitor
+from omnigent.host.run_as import (
+    SUDO_PROCESS_ENV,
+    RunAsConfig,
+    RunAsConfigError,
+    RunAsRefused,
+    open_spool_log,
+    runner_env_for_target,
+    sudo_argv,
+)
 from omnigent.host.runner_zygote import ZygoteManager, ZygoteRunnerProc, ZygoteUnavailable
 from omnigent.inner import _proc
 from omnigent.onboarding.harness_auth import (
@@ -1301,6 +1310,16 @@ class HostProcess:
             _zygote_optout is not None and not env_truthy(_zygote_optout)
         )
         self._zygote: ZygoteManager | None = ZygoteManager() if self._zygote_enabled else None
+        # Host-owned RunAs policy (see omnigent.host.run_as); None = disabled.
+        # A malformed config refuses every launch rather than silently running
+        # sessions as the daemon user.
+        self._run_as_config: RunAsConfig | None = None
+        self._run_as_config_error: str | None = None
+        try:
+            self._run_as_config = RunAsConfig.from_env(os.environ)
+        except RunAsConfigError as exc:
+            self._run_as_config_error = f"host run-as configuration is invalid: {exc}"
+            _logger.error("%s", self._run_as_config_error)
         self._zygote_disabled = False
         # Warms the zygote at daemon start so the first launch doesn't pay
         # its one-time import; see run().
@@ -1384,7 +1403,7 @@ class HostProcess:
                 self._reap_orphans_once(child_pids)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 — a reaper must never die on a stray error
+            except Exception:
                 _logger.debug("orphan reaper sweep failed", exc_info=True)
 
     def _reap_orphans_once(self, child_pids: Iterable[int] | None = None) -> int:
@@ -1935,6 +1954,17 @@ class HostProcess:
                 error_code=WORKSPACE_MISSING_ERROR_CODE,
             )
 
+        if self._run_as_config_error is not None:
+            return self._launch_failed(frame, self._run_as_config_error)
+        try:
+            run_as_user = (
+                await asyncio.to_thread(self._run_as_config.resolve_user, workspace)
+                if self._run_as_config
+                else None
+            )
+        except RunAsRefused as exc:
+            return self._launch_failed(frame, str(exc))
+
         runner_id = token_bound_runner_id(frame.binding_token)
         initial_auth_token = await asyncio.to_thread(
             self._current_auth_token,
@@ -1951,8 +1981,12 @@ class HostProcess:
             host_id=self._identity.host_id,
             harness=frame.harness,
             interactive_shells=self._interactive_shells,
-            host_owns_global_cleanup=self._maintenance_janitor is not None,
-            harness_tmp_parent=self._harness_tmp_parent,
+            # A runner owned by another user can't share the daemon's janitor
+            # or harness socket root, so it cleans up after itself.
+            host_owns_global_cleanup=(
+                run_as_user is None and self._maintenance_janitor is not None
+            ),
+            harness_tmp_parent=self._harness_tmp_parent if run_as_user is None else None,
             inference_config=frame.inference_config,
         )
         if frame.inference_config is not None:
@@ -2001,6 +2035,11 @@ class HostProcess:
         with self._host_subprocess_op():
             spawn = asyncio.ensure_future(
                 asyncio.to_thread(self._spawn_runner_proc, env, _session_slug, workspace)
+                if run_as_user is None
+                # The zygote can't change user, so RunAs always spawns via sudo.
+                else asyncio.to_thread(
+                    self._spawn_run_as_runner_proc, env, _session_slug, workspace, run_as_user
+                )
             )
             try:
                 proc, log_path = await asyncio.shield(spawn)
@@ -2080,8 +2119,9 @@ class HostProcess:
         # host's own terminal shows lifecycle lines, but the runner's real
         # output — the agent turn, tracebacks — lands only in this file.
         session_line = f"\n    session: {frame.session_id}" if frame.session_id else ""
+        run_as_suffix = f" as {run_as_user}" if run_as_user else ""
         print(
-            f"  ↑ Runner started: {runner_id} (pid={proc.pid})\n"
+            f"  ↑ Runner started: {runner_id} (pid={proc.pid}){run_as_suffix}\n"
             f"    log: {display_log_path(log_path)}"
             f"{session_line}",
             flush=True,
@@ -2221,6 +2261,66 @@ class HostProcess:
         finally:
             log_fh.close()
 
+    def _spawn_run_as_runner_proc(
+        self,
+        env: dict[str, str],
+        session_slug: str,
+        workspace: Path,
+        run_as_user: str,
+    ) -> tuple[subprocess.Popen[bytes], Path]:
+        """Launch the runner as *run_as_user* via sudo, passing its env on stdin.
+
+        :param env: Runner environment built for a same-user launch.
+        :param session_slug: Sanitized session id fragment for the log dir.
+        :param workspace: Session workspace, used as the runner's cwd.
+        :param run_as_user: Allowlisted target OS user.
+        :returns: ``(sudo_process, log_path)``; signals to sudo are relayed to
+            the runner.
+        :raises OSError: If the spool log or the sudo spawn fails.
+        """
+        config = self._run_as_config
+        assert config is not None
+        log_path, log_fh = open_spool_log(config.spool_root, f"runner-{session_slug}")
+        try:
+            env[PROCESS_LOG_FILE_ENV_VAR] = str(log_path)
+            env[RUNNER_CONNECT_MARKER_ENV_VAR] = str(_connect_marker_path(log_path))
+            files: dict[str, str] = {}
+            # Host-private files (under the daemon's 0700 data dir) travel by
+            # value; the bootstrap rewrites them as files the target owns.
+            inference_path = env.pop("OMNIGENT_INFERENCE_CONFIG", None)
+            if inference_path:
+                files["OMNIGENT_INFERENCE_CONFIG"] = Path(inference_path).read_text(
+                    encoding="utf-8"
+                )
+            target_env = runner_env_for_target(
+                env,
+                daemon_home=str(Path.home()),
+                keep=frozenset({RUNNER_WORKSPACE_ENV_VAR}),
+            )
+            payload = json.dumps(
+                {"env": target_env, "files": files, "daemon_home": str(Path.home())}
+            ).encode()
+            proc = subprocess.Popen(
+                sudo_argv(run_as_user, config.python),
+                env=dict(SUDO_PROCESS_ENV),
+                cwd=str(workspace),
+                stdin=subprocess.PIPE,
+                stdout=log_fh,
+                stderr=log_fh,
+            )
+            assert proc.stdin is not None
+            try:
+                proc.stdin.write(payload)
+                proc.stdin.close()
+            except BrokenPipeError:
+                # sudo refused (e.g. no NOPASSWD rule); its exit and stderr
+                # land in the log and the runner watcher reports the failure.
+                _logger.warning("run-as runner for %s exited before reading its env", run_as_user)
+            _logger.info("Launched runner as %s via sudo (sudo pid=%d)", run_as_user, proc.pid)
+            return proc, log_path
+        finally:
+            log_fh.close()
+
     async def _stop_abandoned_spawn(
         self,
         spawn: asyncio.Future[tuple[subprocess.Popen[bytes] | ZygoteRunnerProc, Path]],
@@ -2247,7 +2347,7 @@ class HostProcess:
         )
         try:
             await self._stop_runner_and_trigger(proc, "runner_spawn_abandoned")
-        except Exception:  # noqa: BLE001 — detached cleanup must be observed
+        except Exception:
             _logger.warning(
                 "Failed to stop abandoned runner pid=%s",
                 proc.pid,
@@ -2314,7 +2414,7 @@ class HostProcess:
                     runner_id,
                     session_id,
                 )
-            except Exception:  # noqa: BLE001 — must never die unobserved
+            except Exception:
                 _logger.warning(
                     "Failed to stop superseded runner %s for session %s; "
                     "the process may linger until it exits on its own",
@@ -2579,7 +2679,7 @@ class HostProcess:
             try:
                 await self._send_text(ws, encode_host_frame(report))
                 return
-            except Exception:  # noqa: BLE001 — any send failure parks the report
+            except Exception:
                 _logger.debug(
                     "Could not send runner_exited for %s; queueing for reconnect",
                     runner_id,
@@ -3444,7 +3544,7 @@ class HostProcess:
 
         try:
             rows = await codex_launch_catalog()
-        except Exception:  # noqa: BLE001 — no catalog, never a crash
+        except Exception:
             _logger.warning("Codex model catalog unavailable", exc_info=True)
             return None
         if rows is None:
@@ -3471,7 +3571,7 @@ class HostProcess:
         try:
             config = await asyncio.to_thread(resolve_native_claude_config, spec=None)
             rows = await claude_launch_catalog(config)
-        except Exception:  # noqa: BLE001 — no catalog, never a crash
+        except Exception:
             _logger.warning("Claude model catalog unavailable", exc_info=True)
             return None
         if rows is None:
@@ -3520,7 +3620,7 @@ class HostProcess:
                 from omnigent.harnesses.pi_native.credentials import pi_native_model_options
 
                 pi_models = await asyncio.to_thread(pi_native_model_options)
-            except Exception:  # noqa: BLE001 — no catalog, never a crash
+            except Exception:
                 _logger.warning("Pi model catalog unavailable", exc_info=True)
                 return HostModelOptionsResultFrame(
                     request_id=frame.request_id,
@@ -3550,7 +3650,7 @@ class HostProcess:
                     status="failed",
                     error=str(exc),
                 )
-            except Exception:  # noqa: BLE001 — no catalog, never a crash
+            except Exception:
                 _logger.warning("Devin model catalog unavailable", exc_info=True)
                 return HostModelOptionsResultFrame(
                     request_id=frame.request_id,
@@ -4667,7 +4767,7 @@ class HostProcess:
                     self._auth_token_factory_resolved = True
             if self._auth_token_factory is not None:
                 return self._auth_token_factory()
-        except Exception:  # noqa: BLE001
+        except Exception:
             _logger.debug("Could not obtain auth token", exc_info=True)
         return None
 

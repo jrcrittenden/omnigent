@@ -1,3 +1,4 @@
+import { appWindowHref, isStandaloneWeb } from "@/lib/installableApp";
 import {
   useEffect,
   useRef,
@@ -12,6 +13,7 @@ import {
   ChevronLeftIcon,
   DownloadIcon,
   EllipsisIcon,
+  ExternalLinkIcon,
   FolderInputIcon,
   GitBranchIcon,
   GitForkIcon,
@@ -231,6 +233,18 @@ export function HeaderConversationMenu({
       {/* Chat/Terminal switch leads the menu on terminal-first sessions; it
           renders its own trailing separator (null on other sessions). */}
       {viewItems}
+      {isStandaloneWeb() && (
+        <DropdownMenuItem asChild disabled={conversation.id.startsWith("temp:")}>
+          <a
+            href={conversation.id.startsWith("temp:") ? undefined : appWindowHref(conversation.id)}
+            target="_blank"
+            rel="noopener"
+          >
+            <ExternalLinkIcon className="size-3.5" />
+            Open conversation in new window
+          </a>
+        </DropdownMenuItem>
+      )}
       <DropdownMenuItem
         data-testid="header-pin-conversation"
         className={itemClass}

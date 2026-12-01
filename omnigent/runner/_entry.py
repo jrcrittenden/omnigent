@@ -1166,9 +1166,24 @@ def _parent_is_orphaned(parent_pid: int) -> bool:
     :param parent_pid: The launcher's process id, e.g. ``12345``.
     :returns: ``True`` once the parent is gone, otherwise ``False``.
     """
-    if not IS_WINDOWS and os.getppid() != parent_pid:
-        return True
+    if not IS_WINDOWS:
+        os_parent = os.getppid()
+        if os_parent != parent_pid and not (
+            _launched_through_privilege_hop() and _proc.parent_pid_of(os_parent) == parent_pid
+        ):
+            return True
     return not _parent_process_is_alive(parent_pid)
+
+
+def _launched_through_privilege_hop() -> bool:
+    """Return whether the host launched this runner via ``sudo -u`` (RunAs).
+
+    sudo may fork and wait, so the host daemon is then our grandparent; when
+    either sudo or the daemon dies, that grandparent link changes.
+    """
+    from omnigent.runner.identity import RUNNER_PRIVILEGE_HOP_ENV_VAR
+
+    return os.environ.get(RUNNER_PRIVILEGE_HOP_ENV_VAR) == "1"
 
 
 def _run_parent_death_killer(
@@ -1560,7 +1575,7 @@ def create_app(
                     "Reaped %d orphaned native bridge dir(s) from prior runs",
                     _reaped_bridge_dirs,
                 )
-        except Exception:  # noqa: BLE001 — housekeeping must never block startup
+        except Exception:
             _logger.debug("native bridge-dir orphan sweep failed", exc_info=True)
 
     # Reuse the tunnel binding token for runner-side request auth.
@@ -1759,7 +1774,7 @@ async def _run_tunnel_from_env() -> None:
         from omnigent.runtime import telemetry
 
         telemetry.init("omni-runner")
-    except Exception:  # noqa: BLE001 — best-effort; tracing failure must not crash the runner
+    except Exception:
         _logger.debug(
             "telemetry init failed in runner",
             exc_info=True,
@@ -1880,7 +1895,7 @@ async def _run_tunnel_from_env() -> None:
                         allowed_origins=frozenset({allowed_origin}),
                     )
                 )
-        except Exception:  # noqa: BLE001 — optimization only; never block the tunnel
+        except Exception:
             _logger.warning(
                 "direct-attach listener setup failed",
                 exc_info=True,

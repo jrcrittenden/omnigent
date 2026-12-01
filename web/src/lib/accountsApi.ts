@@ -1,3 +1,4 @@
+import { publishSignOut } from "./windowSession";
 /**
  * Client for the ``accounts`` auth provider's HTTP API.
  *
@@ -109,7 +110,8 @@ export async function login(body: LoginRequest): Promise<LoginResult> {
  */
 export async function logout(): Promise<void> {
   try {
-    await fetch(withBasePath("/auth/logout"), { method: "POST" });
+    const response = await fetch(withBasePath("/auth/logout"), { method: "POST" });
+    if (response.ok) publishSignOut();
   } catch {
     // Network error — the cookie is still in the browser, but the
     // next authenticated request will 401 and bounce to login.

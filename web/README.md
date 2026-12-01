@@ -155,3 +155,53 @@ alone.
   shiki, framer-motion, cmdk, react-hotkeys-hook, use-stick-to-bottom,
   next-themes, react-hook-form, zod
 - Lint: oxlint. Format: prettier.
+
+## Installable web app and windows
+
+Desktop Chrome and Edge can install the standalone UI from an HTTPS deployment
+(or localhost). Use the browser's Install control, or **Settings → General →
+Install app** when the browser offers installation. The action is hidden after
+installation and inside native or embedded clients. The PWA needs a network
+connection; it does not register a service worker or provide offline chat or push.
+
+Launching the installed app again requests a fresh window. Use **New window** in
+the sidebar, or **Open conversation in new window** in a conversation's sidebar
+menu or header menu. Enable the installed app's link handling in your browser's
+app settings if links open browser tabs instead. Browser preferences control
+whether a new browsing context becomes an app window or a tab; this cannot be
+forced by the website. Safari and mobile installation are best effort.
+
+Windows share authentication and server messages. Each keeps its own navigation,
+workspace panels, draft text, and reply quotes, including across reloads. Unsent
+file attachments remain in memory and do not survive reload. A fresh app window
+starts with empty drafts and the most recently saved workspace layout. Browser
+Duplicate/Restore may copy session storage initially; subsequent edits diverge.
+Closing a window does not guarantee recovery of its unsent draft on a new launch.
+
+The existing origin-wide stream budget remains active across windows. HTTPS
+proxies should support HTTP/2 for more simultaneous streams; localhost HTTP/1.1
+continues to use the bounded stream slots. Plain HTTP LAN origins cannot install.
+
+### Verify installation and multiple windows
+
+Build with `pnpm --filter web run build`, then serve the build with
+`.venv/bin/omnigent server --no-open`. Use a configured host to create or open
+a conversation. Open
+`http://localhost:6767/` in Chrome or Edge and:
+
+1. Install using the browser or Settings, then launch from the installed icon twice.
+2. Confirm two standalone windows open. Open one conversation in both and enter
+   different draft text. Reload each: its own text and workspace selection remain.
+3. Send from one window: both show server updates and the other unsent draft stays.
+4. Close one window: the other remains usable. Repeat with different conversations.
+5. With notifications allowed, focus a conversation in one window and finish a turn
+   there: the other window must not alert for that conversation. For an unseen
+   conversation, only one visible notification per conversation should remain.
+6. Sign out in one window: the other clears its authenticated view. For OIDC or a
+   cookie changed outside the app, refocus the other window to revalidate identity.
+7. Repeat installation and deep-link refresh behind a configured base path, then
+   test several windows and a deployment update without losing typed text.
+
+Record installed browser versions, OS, and link-handling settings. Real installed
+window behavior needs manual checks on Windows, macOS, and Linux; the automated
+browser suite exercises the same links and state using separate pages.

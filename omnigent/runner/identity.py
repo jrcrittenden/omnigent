@@ -67,6 +67,9 @@ RUNNER_ISOLATE_SESSION_ENV_VAR = "OMNIGENT_RUNNER_ISOLATE_SESSION"
 # Set by a launching host for its first-connect watchdog; absent for CLI-local
 # runners, which have no host watching them.
 RUNNER_CONNECT_MARKER_ENV_VAR = "OMNIGENT_RUNNER_CONNECT_MARKER"
+# Set when the host launched this runner through ``sudo -u`` (host RunAs), so
+# the runner's OS parent is sudo and the host daemon is its grandparent.
+RUNNER_PRIVILEGE_HOP_ENV_VAR = "OMNIGENT_RUNNER_PRIVILEGE_HOP"
 RUNNER_SIGN_IN_PENDING_WAIT_S = 150.0
 
 # Marker env var stamped into every agent-facing environment so any
