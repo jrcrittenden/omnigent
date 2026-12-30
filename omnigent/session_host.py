@@ -12,7 +12,9 @@ from omnigent.cli_auth import (
     OMNIGENT_SLICE_KEY_HEADER,
     UNKEYED_REQUEST_EXTENSION,
     databricks_request_headers,
+    project_routing_key,
 )
+from omnigent.factory.slack_manager_routing import route_manager_setup
 from omnigent.util.uuid import uuid_to_bytes
 
 # Local httpx metadata naming the host a request was addressed to; never sent as a header.
@@ -114,8 +116,20 @@ def address_request(request: httpx.Request, base_url: str, host_id: str) -> None
     request.extensions[REQUEST_HOST_EXTENSION] = host_id
 
 
+def _readdress_to_refused_host(request: httpx.Request, base_url: str, host_id: str) -> None:
+    """Key a resend to the host a ``wrong_replica`` refusal points to.
+
+    The key is sent even when this process sends none of its own: a host whose
+    tunnels connect unkeyed opts its runners out, but they must still reach a
+    keyed host on another replica, where the default route only repeats the miss.
+    """
+    address_request(request, base_url, host_id)
+    if host_id:
+        request.headers[OMNIGENT_SLICE_KEY_HEADER] = host_id
+
+
 def _split_session_path(request: httpx.Request) -> tuple[str, str] | None:
-    """Return the path before ``/v1/sessions`` and the route after it, or None."""
+    """Find the session addressed by a session route."""
     try:
         path = request.url.raw_path.split(b"?", 1)[0].decode("ascii")
     except UnicodeDecodeError:
@@ -200,6 +214,9 @@ class SessionRoutingTransport(httpx.AsyncBaseTransport):
       and cached, and retried once if it differs from the cached host. Whatever
       remains is one keyless attempt, and nothing else is retried.
 
+    A manager alias (``lead``, ``orchestrator``) event is never cached; a refusal's
+    named key is retried once, then a null key from that host means one keyless send.
+
     A create whose JSON body or ``REQUEST_HOST_EXTENSION`` names a host id is keyed
     by it and never retried.
     Timeouts and other failures propagate unchanged, because delivery is uncertain.
@@ -224,7 +241,12 @@ class SessionRoutingTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         parts = _split_session_path(request)
         if parts is None:
-            return await self._send(request)
+            # Auth supplies the default host key. Leave unsharded requests unkeyed.
+            if OMNIGENT_SLICE_KEY_HEADER in request.headers:
+                project_id = project_routing_key(request.url, request.method)
+                if project_id is not None:
+                    request.headers[OMNIGENT_SLICE_KEY_HEADER] = project_id
+            return await route_manager_setup(request, self._send)
         if not _resends_from_its_files(request.stream):
             # Read the body once so a retry can resend it; only session routes need that.
             await request.aread()
@@ -243,12 +265,41 @@ class SessionRoutingTransport(httpx.AsyncBaseTransport):
             return await self._send(request)
         session_id = _session_key(route)
         if session_id is None:
+            if request.method == "POST" and unquote(route) in (
+                "/lead/events",
+                "/orchestrator/events",
+            ):
+                # The server resolves each manager alias. Retry only explicit routing
+                # refusals, and never cache an alias across projects.
+                response = await self._send(request)
+                refusal = await _wrong_replica_refusal(response)
+                if refusal is None or "slice_key" not in refusal:
+                    return response
+                named = refusal["slice_key"]
+                if not (isinstance(named, str) or named is None):
+                    return response
+                await response.aclose()
+                _readdress_to_refused_host(request, base_url, named or "")
+                response = await self._send(request)
+                if not named:
+                    return response
+                # The named host may answer that the alias must go keyless: send that once.
+                refusal = await _wrong_replica_refusal(response)
+                if refusal is None or refusal.get("slice_key", "") is not None:
+                    return response
+                await response.aclose()
+                address_request(request, base_url, "")
+                return await self._send(request)
             return await self._send(request)
 
         caller_headers = request.headers.copy()
         cached = get_session_host(session_id)
         if cached is not None:
             address_request(request, base_url, cached)
+        # The key ingress routed by (header, then query parameter); unkeyed when opted out.
+        refused_key = request.headers.get(OMNIGENT_SLICE_KEY_HEADER) or request.url.params.get(
+            _SLICE_KEY_QUERY_PARAM
+        )
         response = await self._send(request)
         refusal = await _wrong_replica_refusal(response)
         if refusal is None:
@@ -260,7 +311,7 @@ class SessionRoutingTransport(httpx.AsyncBaseTransport):
             named = refusal["slice_key"]
             if isinstance(named, str):
                 set_session_host(session_id, named)
-                address_request(request, base_url, named)
+                _readdress_to_refused_host(request, base_url, named)
                 response = await self._send(request)
                 if await _wrong_replica_refusal(response) is None:
                     return response
@@ -269,8 +320,8 @@ class SessionRoutingTransport(httpx.AsyncBaseTransport):
             resolved, current = await self._resolve_after_refusal(
                 base_url, caller_headers, session_id
             )
-            if resolved and current is not None and current != cached:
-                address_request(request, base_url, current)
+            if resolved and current is not None and current != refused_key:
+                _readdress_to_refused_host(request, base_url, current)
                 response = await self._send(request)
                 if await _wrong_replica_refusal(response) is None:
                     return response
