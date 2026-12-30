@@ -11,6 +11,39 @@ from omnigent.host import HOST_FATAL_EXIT_CODE
 
 # How often a service host waiting behind another daemon checks whether it still runs.
 _STANDBY_POLL_S = 60.0
+# How often a host stopped by a permanent failure checks for a new login.
+_CREDENTIAL_POLL_S = 5.0
+# Exit code asking the service manager to start a fresh host after a new login.
+_RESTART_EXIT_CODE = 1
+
+
+def _login_fingerprint() -> tuple[int, int] | None:
+    """Return the stored-login file's (mtime_ns, size), or None when absent."""
+    from omnigent.cli_auth import _token_file_path
+
+    try:
+        stat = _token_file_path().stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _wait_for_new_login() -> None:
+    """Block until the stored login changes, e.g. after ``omnigent login``.
+
+    A permanent auth failure used to stop the service for good, so recovery
+    needed a privileged service restart on top of the re-login. Waiting here
+    keeps the service idle (no restart loop) and lets a re-login alone heal it.
+    """
+    initial = _login_fingerprint()
+    click.echo(
+        "Host stopped by a permanent failure; waiting for a new login "
+        "(run `omnigent login <server>`) to restart automatically.",
+        err=True,
+    )
+    while _login_fingerprint() == initial:
+        time.sleep(_CREDENTIAL_POLL_S)
+    click.echo("Stored login changed; restarting the host.", err=True)
 
 
 def _wait_while_workspace_is_served(server: str) -> None:
@@ -63,9 +96,13 @@ def run(server: str) -> int:
         return 1
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 1
-        # A permanent auth/config failure should leave the service enabled but
-        # stopped instead of entering a supervisor restart loop.
-        return 0 if code == HOST_FATAL_EXIT_CODE else code
+        if code != HOST_FATAL_EXIT_CODE:
+            return code
+        # A permanent auth/config failure idles instead of entering a
+        # supervisor restart loop, then exits non-zero once a new login lands
+        # so the supervisor starts a fresh host.
+        _wait_for_new_login()
+        return _RESTART_EXIT_CODE
     return 0
 
 

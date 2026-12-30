@@ -429,18 +429,34 @@ def test_host_service_rejects_unsupported_platform(monkeypatch: pytest.MonkeyPat
         service.enable_user_host_service(None, environment={})
 
 
-def test_service_entry_maps_fatal_host_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_service_entry_restarts_after_new_login_following_fatal_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A permanent failure idles until the stored login changes, then exits
+    non-zero so the supervisor restarts the host without a manual kickstart."""
     from omnigent.cli import cli
     from omnigent.host import HOST_FATAL_EXIT_CODE, service_entry
 
+    monkeypatch.setenv("OMNIGENT_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["service-entry", "--local"])
+    tokens = tmp_path / "auth_tokens.json"
+    tokens.write_text("{}")
 
     def _fatal(**kwargs: object) -> None:
         raise SystemExit(HOST_FATAL_EXIT_CODE)
 
     monkeypatch.setattr(cli, "main", _fatal)
+    sleeps: list[float] = []
 
-    assert service_entry.main() == 0
+    def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            tokens.write_text('{"https://example.com": {"token": "fresh"}}')
+
+    monkeypatch.setattr(service_entry.time, "sleep", _sleep)
+
+    assert service_entry.main() == 1
+    assert sleeps == [service_entry._CREDENTIAL_POLL_S] * 3
 
 
 def test_service_entry_waits_while_another_daemon_serves_the_workspace(
